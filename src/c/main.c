@@ -850,17 +850,24 @@ static void fetchPastMinuteSteps() {
   HealthMinuteData *minute_data = (HealthMinuteData*)
                                 malloc(max_records * sizeof(HealthMinuteData));
   
-  // Make a timestamp for an hour ago and now
-  time_t end = time(NULL);
-  time_t start = end - SECONDS_PER_HOUR;// - SECONDS_PER_HOUR;
+  // The past hour, in whole minutes only. PebbleOS 4.42 and later return
+  // nothing at all for a start that falls mid-minute (coredevices/PebbleOS
+  // issue 2771), which left the ring blank on nearly every launch.
+  time_t this_min = temp - temp % SECONDS_PER_MINUTE;
+  time_t start = this_min - 59 * SECONDS_PER_MINUTE;
+  time_t end = this_min + SECONDS_PER_MINUTE;
   
   // Obtain the minute-by-minute records
   uint32_t num_records = health_service_get_minute_history(minute_data, 
                                                     max_records, &start, &end);
   
-  // Print the number of steps for each minute
+  // Place each record by the time it came back with rather than its index: the
+  // watch may hold less than the full hour, so the first can be recent.
+  int first_ago = (int)((this_min - start) / SECONDS_PER_MINUTE);
   for(uint32_t i = 0; i < num_records; i++) {
-    int idx = ((int)i + 1 + currentMinute) % 60;
+    int ago = first_ago - (int)i;
+    if (ago < 0 || ago > 59) continue;
+    int idx = (currentMinute - ago + 60) % 60;
     if (minute_data[i].is_invalid) {
       // Watch was off / not worn this minute: .steps is undefined garbage,
       // so show the baseline dot only — no phantom activity.
@@ -870,8 +877,13 @@ static void fetchPastMinuteSteps() {
     }
   }
   
-  for (int i = ((int)num_records + 1 + currentMinute) % 60; i < currentMinute; i++) {
-    s_dotArray[i] = 1;
+  // Minutes newer than the last record get the baseline dot, unless they were
+  // already tracked live.
+  if (num_records > 0) {
+    for (int ago = first_ago - (int)num_records; ago > 0; ago--) {
+      int idx = (currentMinute - ago + 60) % 60;
+      if (s_dotArray[idx] == 0) s_dotArray[idx] = 1;
+    }
   }
   
   // Free the array
@@ -1105,6 +1117,9 @@ static void health_handler(HealthEventType event, void *context) {
       if (config_get(PERSIST_KEY_BPM)) {
         layer_mark_dirty(s_canvas_layer);
       }
+      break;
+    default:
+      // Newer SDKs add events (HRV in 4.33) that this face has no use for
       break;
   }
 }
